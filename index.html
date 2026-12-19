@@ -2,7 +2,7 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
   <title>Đấu Trường Xúc Xắc & 20 Ô Quà May Mắn — Tiếng Anh Trên Lớp</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
@@ -11,9 +11,21 @@
     body {
       font-family: 'Inter', system-ui, -apple-system, sans-serif;
       background: radial-gradient(circle at top, #1e1b4b 0%, #0f172a 55%, #020617 100%);
-      min-height: 100vh;
+      min-height: 100dvh;
       color: #f8fafc;
       overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea {
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+    }
+    #studentOnlineOverlay {
+      overscroll-behavior-y: contain;
+      padding-bottom: max(2.5rem, env(safe-area-inset-bottom));
+    }
+    #studentOnlineOverlay input {
+      font-size: 16px;
     }
     @keyframes popIn {
       0% { opacity: 0; transform: scale(0.94) translateY(8px); }
@@ -767,8 +779,8 @@
     <div class="max-w-xl mx-auto space-y-4 animate-pop">
       <!-- Top Bar -->
       <div class="flex items-center justify-between gap-2 flex-wrap">
-        <div class="flex items-center gap-2">
-          <span class="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-black">📱 HỌC SINH ONLINE</span>
+        <div class="flex items-center gap-2 flex-wrap">
+          <span id="stuConnBadge" class="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-black">🟢 Online</span>
           <span class="text-xs font-bold text-slate-300">Phòng: <strong id="stuRoomCodeText" class="text-amber-300">LOP9A</strong></span>
         </div>
         <button id="btnBackToTeacherView" type="button" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-slate-200 transition">
@@ -797,7 +809,7 @@
       <!-- Join Form (Name + Choose Team) -->
       <div id="stuJoinCard" class="rounded-3xl p-5 bg-slate-900 border border-slate-700 space-y-3.5 shadow-xl">
         <h3 class="text-base font-black text-white">👋 Nhập tên & Chọn đội để tham gia</h3>
-        <input id="stuOnlineNameInput" type="text" placeholder="Họ và tên học sinh (VD: Nguyễn Minh Anh)" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm font-bold text-white focus:outline-none focus:border-sky-400" />
+        <input id="stuOnlineNameInput" type="text" autocomplete="name" placeholder="Nhập họ và tên của em..." class="w-full px-3.5 py-3 rounded-xl bg-slate-950 border border-slate-700 text-base font-bold text-white focus:outline-none focus:border-sky-400" />
         <div class="grid grid-cols-2 gap-2.5">
           <button id="btnStuJoinRed" type="button" class="py-3 rounded-2xl bg-gradient-to-br from-rose-600 to-red-700 hover:from-rose-500 hover:to-red-600 text-white font-black text-sm shadow-lg transition">
             🔥 Vào Đội Đỏ
@@ -3508,7 +3520,8 @@
       const passBadge = document.getElementById('liveBarPassBadge');
       if (passBadge) passBadge.textContent = `Đạt ≥ ${formatPassRateLabel(state.onlinePassRate)}`;
       modeEl.textContent = getCleanOnlineFbBase() ? '☁️ Firebase' : '💻 Cục bộ';
-      if (typeof renderWaitingRoom === 'function') renderWaitingRoom();
+      const wm = document.getElementById('waitingRoomModal');
+      if (typeof renderWaitingRoom === 'function' && wm && !wm.classList.contains('hidden')) renderWaitingRoom();
     }
 
     function ensureCaptains() {
@@ -3571,8 +3584,10 @@
       }
     }
 
+    const ONLINE_SESSION_ID = 'ses_' + Date.now().toString(36);
     function applyCaptainTilePick(pick) {
       if (!pick || !pick.pickId || pick.pickId === state.lastCaptainPickId) return;
+      if (pick.sessionId && pick.sessionId !== ONLINE_SESSION_ID) return;
       if (state.isStudentView || !state.pendingLuckyTeam || state.pickedTileThisTurn) return;
       if (pick.team !== state.pendingLuckyTeam) return;
       const expectedCap = state.pendingLuckyTeam === 'red' ? state.redCaptainId : state.blueCaptainId;
@@ -3593,6 +3608,7 @@
       if (typeof ensureCaptains === 'function') ensureCaptains();
       const q = state.questions[state.currentQIdx] || null;
       return {
+        sessionId: ONLINE_SESSION_ID,
         roomCode: state.onlineRoomCode,
         onlinePhase: state.onlinePhase,
         totalPlayers: Object.keys(state.onlinePlayers).length,
@@ -3684,18 +3700,54 @@
       } catch (e) {}
     }
 
+    let isPollingFirebase = false;
+    let lastPlayersSig = '';
+    let lastHostSnapSig = '';
+    let myLastLocalActionAt = 0;
+
+    function updateStuConnBadge(ok) {
+      const el = document.getElementById('stuConnBadge');
+      if (!el) return;
+      if (ok) {
+        el.textContent = '🟢 Đã kết nối';
+        el.className = 'px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-black';
+      } else {
+        el.textContent = '🟡 Đang đồng bộ...';
+        el.className = 'px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-300 text-xs font-black';
+      }
+    }
+
     async function pollOnlineFirebase() {
       const base = getCleanOnlineFbBase();
-      if (!base || !state.onlineEnabled) return;
+      if (!base || !state.onlineEnabled || isPollingFirebase) return;
+      isPollingFirebase = true;
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const killer = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
       try {
-        const res = await fetch(`${base}/keo_co_online/${encodeURIComponent(state.onlineRoomCode)}.json`);
-        if (!res.ok) return;
+        const res = await fetch(`${base}/keo_co_online/${encodeURIComponent(state.onlineRoomCode)}.json`, {
+          cache: 'no-store',
+          signal: ctrl ? ctrl.signal : undefined
+        });
+        if (!res.ok) {
+          updateStuConnBadge(false);
+          return;
+        }
         const data = await res.json();
+        updateStuConnBadge(true);
         if (!data) return;
-        if (data.players) {
-          state.onlinePlayers = data.players;
-          if (state.isStudentView && data.players[state.myOnlineId]?.team) {
-            state.myOnlineTeam = data.players[state.myOnlineId].team;
+
+        const remotePlayers = data.players || {};
+        // Protect student's just-submitted optimistic answer from being overwritten by a slightly older read
+        if (state.isStudentView && Date.now() - myLastLocalActionAt < 2500 && state.onlinePlayers[state.myOnlineId]) {
+          remotePlayers[state.myOnlineId] = state.onlinePlayers[state.myOnlineId];
+        }
+
+        const pSig = JSON.stringify(remotePlayers);
+        if (pSig !== lastPlayersSig) {
+          lastPlayersSig = pSig;
+          state.onlinePlayers = remotePlayers;
+          if (state.isStudentView && remotePlayers[state.myOnlineId]?.team) {
+            state.myOnlineTeam = remotePlayers[state.myOnlineId].team;
           }
           syncOnlinePlayersToTeamRosters();
           updateOnlineLiveBarUI();
@@ -3708,18 +3760,41 @@
           applyCaptainTilePick(data.captainPick);
         }
         if (data.state && state.isStudentView) {
-          applyHostSnapshotToStudentView(data.state, data.players || {});
+          const sSig = JSON.stringify(data.state);
+          if (sSig !== lastHostSnapSig || pSig !== lastPlayersSig) {
+            lastHostSnapSig = sSig;
+            applyHostSnapshotToStudentView(data.state, state.onlinePlayers);
+          }
         }
-      } catch (e) {}
+      } catch (e) {
+        updateStuConnBadge(false);
+      } finally {
+        if (killer) clearTimeout(killer);
+        isPollingFirebase = false;
+      }
+    }
+
+    function scheduleNextPoll() {
+      if (state.onlinePollTimer) clearTimeout(state.onlinePollTimer);
+      if (!state.onlineEnabled || !getCleanOnlineFbBase()) return;
+      state.onlinePollTimer = setTimeout(async () => {
+        await pollOnlineFirebase();
+        scheduleNextPoll();
+      }, 800);
     }
 
     function startOnlinePolling() {
-      if (state.onlinePollTimer) clearInterval(state.onlinePollTimer);
+      if (state.onlinePollTimer) clearTimeout(state.onlinePollTimer);
       if (state.onlineEnabled && getCleanOnlineFbBase()) {
-        pollOnlineFirebase();
-        state.onlinePollTimer = setInterval(pollOnlineFirebase, 2000);
+        pollOnlineFirebase().then(scheduleNextPoll);
       }
     }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && state.onlineEnabled && getCleanOnlineFbBase()) {
+        pollOnlineFirebase();
+      }
+    });
 
     function pushStudentActionToCloud(playerObj) {
       const base = getCleanOnlineFbBase();
@@ -3905,6 +3980,7 @@
             return;
           }
           stuEssayDraft = val;
+          myLastLocalActionAt = Date.now();
           const pObj = { name: state.myOnlineName, team: state.myOnlineTeam, lastQ: qIdx, lastOpt: -1, lastText: val };
           state.onlinePlayers[state.myOnlineId] = pObj;
           SFX.click();
@@ -3947,6 +4023,7 @@
           btn.className = cls;
           btn.innerHTML = `<span class="w-9 h-9 rounded-xl ${isPicked ? 'bg-amber-400 text-slate-950' : 'bg-slate-900 text-sky-300'} font-black flex items-center justify-center shrink-0">${letters[idx]}</span><span class="flex-1">${escapeHtml(opt)}</span>${isPicked ? '<span class="text-xs font-black text-amber-300">✓</span>' : ''}`;
           btn.addEventListener('click', () => {
+            myLastLocalActionAt = Date.now();
             const pObj = { name: state.myOnlineName, team: state.myOnlineTeam, lastQ: qIdx, lastOpt: idx, lastText: '' };
             state.onlinePlayers[state.myOnlineId] = pObj;
             SFX.click();
@@ -3980,6 +4057,7 @@
             tb.addEventListener('click', () => {
               const pickObj = {
                 type: 'captain_pick_tile',
+                sessionId: snap.sessionId || '',
                 pickId: 'pick_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
                 playerId: state.myOnlineId,
                 team: state.myOnlineTeam,
@@ -4053,6 +4131,31 @@
       renderOptions();
     }
 
+    function saveStudentSession() {
+      try {
+        localStorage.setItem('keo_co_stu_' + state.onlineRoomCode, JSON.stringify({
+          id: state.myOnlineId,
+          name: state.myOnlineName,
+          team: state.myOnlineTeam
+        }));
+      } catch (e) {}
+    }
+
+    function restoreStudentSession() {
+      try {
+        const raw = localStorage.getItem('keo_co_stu_' + state.onlineRoomCode);
+        if (!raw) return;
+        const s = JSON.parse(raw);
+        if (s && s.id) state.myOnlineId = s.id;
+        if (s && s.name) {
+          state.myOnlineName = s.name;
+          const inp = document.getElementById('stuOnlineNameInput');
+          if (inp) inp.value = s.name;
+        }
+        if (s && (s.team === 'red' || s.team === 'blue')) state.myOnlineTeam = s.team;
+      } catch (e) {}
+    }
+
     function studentJoinOnline(team) {
       const name = document.getElementById('stuOnlineNameInput').value.trim();
       if (!name) {
@@ -4060,9 +4163,11 @@
         document.getElementById('stuOnlineNameInput').focus();
         return;
       }
+      myLastLocalActionAt = Date.now();
       state.myOnlineName = name;
       state.myOnlineTeam = team;
-      const pObj = { name, team, lastQ: -1, lastOpt: -1 };
+      saveStudentSession();
+      const pObj = { name, team, lastQ: -1, lastOpt: -1, lastText: '' };
       state.onlinePlayers[state.myOnlineId] = pObj;
       syncOnlinePlayersToTeamRosters();
       if (state.onlineChannel) {
@@ -4103,7 +4208,7 @@
 
     document.getElementById('btnDisableOnline').addEventListener('click', () => {
       state.onlineEnabled = false;
-      if (state.onlinePollTimer) clearInterval(state.onlinePollTimer);
+      if (state.onlinePollTimer) clearTimeout(state.onlinePollTimer);
       updateOnlineLiveBarUI();
       renderOptions();
       closeOnlineModal();
@@ -4192,7 +4297,15 @@
         startOnlinePolling();
         updateOnlineLiveBarUI();
         if (hash.includes('role=student')) {
+          restoreStudentSession();
+          const backBtn = document.getElementById('btnBackToTeacherView');
+          if (backBtn) backBtn.classList.add('hidden');
           openStudentOnlineOverlay();
+          if (state.myOnlineName && state.myOnlineTeam) {
+            const pObj = { name: state.myOnlineName, team: state.myOnlineTeam, lastQ: -1, lastOpt: -1, lastText: '' };
+            state.onlinePlayers[state.myOnlineId] = pObj;
+            pushStudentActionToCloud(pObj);
+          }
         }
       }
     } catch (e) {}
@@ -4359,7 +4472,7 @@
     document.getElementById('btnLobbyStartGame').addEventListener('click', () => {
       state.onlinePhase = 'playing';
       closeWaitingRoom();
-      broadcastOnlineState();
+      broadcastOnlineState(true);
       SFX.win();
       showToast('🚀 Trận đấu Online chính thức BẮT ĐẦU! Mời thầy tung xúc xắc!', 'success');
     });
