@@ -267,6 +267,7 @@
           <span id="qCounterBadge" class="px-3.5 py-1 rounded-full bg-indigo-600 text-white text-xs sm:text-sm font-extrabold">Câu 1 / 20</span>
           <span id="qUnitBadge" class="px-3 py-1 rounded-full bg-slate-700 text-slate-200 text-xs font-bold">Unit 1</span>
           <span id="qTopicBadge" class="px-3 py-1 rounded-full bg-sky-500/20 text-sky-300 border border-sky-400/30 text-xs font-bold">Từ vựng</span>
+          <button id="btnToggleQuestionMode" type="button" class="px-2.5 py-1 rounded-full bg-fuchsia-500/20 hover:bg-fuchsia-500/35 border border-fuchsia-400/45 text-fuchsia-200 text-xs font-extrabold transition" title="Chuyển câu này giữa Trắc nghiệm và Điền từ">✍️ Điền từ</button>
         </div>
 
         <div class="flex items-center gap-1.5 sm:gap-2">
@@ -1541,11 +1542,15 @@
         showToast(`${name} đã trả lời sai câu này — quyền đang thuộc đội kia!`, 'warn');
         return;
       }
+      if (state.onlineEnabled && state.onlinePhase === 'lobby') {
+        state.onlinePhase = 'playing';
+      }
       state.answeringTeam = team;
       SFX.buzz();
       updateScoreboardUI();
       renderOptions();
       updateAnsweringBanner();
+      if (typeof broadcastOnlineState === 'function') broadcastOnlineState(true);
     }
 
     function normalizeEssayAnswer(str) {
@@ -1609,6 +1614,7 @@
       renderOptions();
       updateScoreboardUI();
       updateAnsweringBanner();
+      if (typeof broadcastOnlineState === 'function') broadcastOnlineState(true);
 
       const speechAfterCorrect = getQuestionSpeechText(q, true);
       if (speechAfterCorrect) setTimeout(() => speakText(speechAfterCorrect, 0.92), 280);
@@ -1635,10 +1641,11 @@
         const otherTeam = team === 'red' ? 'blue' : 'red';
         const otherName = otherTeam === 'red' ? state.redName : state.blueName;
         state.answeringTeam = otherTeam;
-        showToast(customMsg || `❌ ${teamName} chưa đạt! ${otherName} CƯỚP QUYỀN!`, otherTeam === 'red' ? 'red' : 'blue');
+        showToast(customMsg || `❌ ${teamName} trả lời sai! ${otherName} giành quyền trả lời!`, otherTeam === 'red' ? 'red' : 'blue');
         renderOptions();
         updateScoreboardUI();
         updateAnsweringBanner();
+        if (typeof broadcastOnlineState === 'function') broadcastOnlineState(true);
       } else {
         state.questionResolved = true;
         stopTimer();
@@ -1983,16 +1990,44 @@
 
       document.getElementById('qCounterBadge').textContent = `Câu ${state.currentQIdx + 1} / ${state.questions.length}`;
       document.getElementById('qUnitBadge').textContent = q.unit || 'Tiếng Anh';
-      document.getElementById('qTopicBadge').textContent = q.topic || 'Trắc nghiệm';
+      document.getElementById('qTopicBadge').textContent = q.qType === 'essay' ? 'Điền từ / Tự luận' : (q.topic || 'Trắc nghiệm');
       document.getElementById('qPromptText').textContent = q.prompt;
       document.getElementById('qSubHint').textContent = q.hint || '';
+
+      const modeBtn = document.getElementById('btnToggleQuestionMode');
+      if (modeBtn) {
+        const hasMcq = Array.isArray(q.options) && q.options.filter(Boolean).length >= 2;
+        modeBtn.classList.toggle('hidden', !hasMcq && q.qType === 'essay');
+        modeBtn.textContent = q.qType === 'essay' ? '☑️ Trắc nghiệm' : '✍️ Điền từ';
+      }
 
       document.getElementById('answerRevealBox').classList.add('hidden');
       renderOptions();
       resetTimerDisplay();
       updateScoreboardUI();
       updateAnsweringBanner();
+      if (typeof broadcastOnlineState === 'function') broadcastOnlineState(true);
     }
+
+    document.getElementById('btnToggleQuestionMode').addEventListener('click', () => {
+      const q = state.questions[state.currentQIdx];
+      if (!q) return;
+      if (q.qType === 'essay') {
+        if (Array.isArray(q.options) && q.options.filter(Boolean).length >= 2) {
+          q.qType = 'mcq';
+        }
+      } else {
+        q.qType = 'essay';
+        if (!q.answerText && Array.isArray(q.options) && q.options[q.correctIdx]) {
+          q.answerText = q.options[q.correctIdx];
+          q.acceptedAnswers = [q.answerText];
+          q.hasExplicitKey = true;
+        }
+      }
+      SFX.click();
+      renderQuestion();
+      showToast(q.qType === 'essay' ? '✍️ Đã chuyển câu này sang chế độ Điền từ!' : '☑️ Đã chuyển về chế độ Trắc nghiệm!', 'info');
+    });
 
     function revealAnswerManually() {
       if (state.questionResolved) return;
@@ -3590,7 +3625,7 @@
     }
 
     let lastBroadcastAt = 0;
-    function broadcastOnlineState() {
+    function broadcastOnlineState(force = false) {
       if (!state.onlineEnabled || state.isStudentView) return;
       const snap = buildOnlineSnapshot();
       try {
@@ -3599,7 +3634,7 @@
         }
       } catch (e) {}
       const base = getCleanOnlineFbBase();
-      if (base && Date.now() - lastBroadcastAt > 350) {
+      if (base && (force || Date.now() - lastBroadcastAt > 350)) {
         lastBroadcastAt = Date.now();
         fetch(`${base}/keo_co_online/${encodeURIComponent(state.onlineRoomCode)}/state.json`, {
           method: 'PUT',
@@ -3715,6 +3750,10 @@
 
     // Student View Rendering
     let latestHostSnap = null;
+    let stuEssayDraft = '';
+    let stuEssayDraftQ = -1;
+    let lastStuRenderKey = '';
+
     function applyHostSnapshotToStudentView(snap, players) {
       if (snap) latestHostSnap = snap;
       if (players) state.onlinePlayers = players;
@@ -3744,12 +3783,20 @@
       document.getElementById('stuMyNameText').textContent = (isMyCaptain ? '👑 ' : '') + state.myOnlineName;
 
       const q = snap.question;
-      document.getElementById('stuQCounter').textContent = `Câu ${(snap.currentQIdx ?? 0) + 1} / ${snap.totalQ || state.questions.length}${q && q.qType === 'essay' ? ' • Tự luận' : ''}`;
-      document.getElementById('stuQPrompt').textContent = q ? q.prompt : 'Đang chờ câu hỏi...';
+      const qIdx = snap.currentQIdx ?? 0;
+      if (stuEssayDraftQ !== qIdx) {
+        stuEssayDraftQ = qIdx;
+        stuEssayDraft = '';
+      }
+
+      document.getElementById('stuQCounter').textContent = `Câu ${qIdx + 1} / ${snap.totalQ || state.questions.length}${q && q.qType === 'essay' ? ' • Điền từ' : ''}`;
 
       const banner = document.getElementById('stuTurnBanner');
       const isLobby = snap.onlinePhase === 'lobby';
       const myTurn = !isLobby && !snap.questionResolved && snap.answeringTeam === state.myOnlineTeam;
+      const otherTeamAnswering = !isLobby && !snap.questionResolved && Boolean(snap.answeringTeam) && snap.answeringTeam !== state.myOnlineTeam;
+      const otherTeamLabel = snap.answeringTeam === 'red' ? (snap.redName || 'Đội Đỏ') : (snap.blueName || 'Đội Xanh');
+      const otherTeamIcon = snap.answeringTeam === 'red' ? '🔥' : '⚡';
       const canCaptainPick = Boolean(snap.pendingLuckyTeam && !snap.pickedTileThisTurn && snap.pendingLuckyTeam === state.myOnlineTeam && isMyCaptain);
 
       if (isLobby) {
@@ -3768,55 +3815,110 @@
       } else if (myTurn) {
         const isSteal = Array.isArray(snap.teamsTried) && snap.teamsTried.length === 1;
         banner.className = 'px-3.5 py-2.5 rounded-xl text-center text-xs sm:text-sm font-black bg-emerald-600/30 border border-emerald-400 text-white animate-pulse';
-        banner.textContent = isSteal ? '⚡ CƯỚP QUYỀN! Nhanh tay gửi đáp án!' : '🟢 TỚI LƯỢT ĐỘI BẠN! Gửi đáp án bên dưới!';
-      } else if (snap.answeringTeam) {
-        const otherNm = snap.answeringTeam === 'red' ? (snap.redName || 'Đội Đỏ') : (snap.blueName || 'Đội Xanh');
-        banner.className = 'px-3.5 py-2.5 rounded-xl text-center text-xs sm:text-sm font-bold bg-slate-800 border border-slate-700 text-slate-300';
-        banner.textContent = `⏳ Đang là lượt ${otherNm}`;
+        banner.textContent = isSteal ? '⚡ ĐỘI BẠN CƯỚP QUYỀN! Hãy trả lời ngay!' : '🟢 ĐẾN LƯỢT ĐỘI BẠN TRẢ LỜI!';
+      } else if (otherTeamAnswering) {
+        banner.className = snap.answeringTeam === 'red'
+          ? 'px-3.5 py-2.5 rounded-xl text-center text-xs sm:text-sm font-black bg-rose-600/25 border border-rose-400/50 text-rose-200'
+          : 'px-3.5 py-2.5 rounded-xl text-center text-xs sm:text-sm font-black bg-sky-600/25 border border-sky-400/50 text-sky-200';
+        banner.textContent = `${otherTeamIcon} ${otherTeamLabel} đang trả lời...`;
       } else {
         banner.className = 'px-3.5 py-2.5 rounded-xl text-center text-xs sm:text-sm font-extrabold bg-amber-500/15 border border-amber-400/35 text-amber-200';
         banner.textContent = '🎲 Chờ thầy tung xúc xắc...';
       }
 
       const me = state.onlinePlayers[state.myOnlineId];
-      const myVoteIdx = (me && me.lastQ === snap.currentQIdx) ? (me.lastOpt ?? -1) : -1;
-      const myVoteText = (me && me.lastQ === snap.currentQIdx) ? (me.lastText || '') : '';
+      const myVoteIdx = (me && me.lastQ === qIdx) ? (me.lastOpt ?? -1) : -1;
+      const myVoteText = (me && me.lastQ === qIdx) ? (me.lastText || '') : '';
       const letters = ['A', 'B', 'C', 'D'];
+      const promptEl = document.getElementById('stuQPrompt');
       const grid = document.getElementById('stuOptionsGrid');
+
+      // Preserve active typing inside essay/fill-in-the-blank input across 2s Firebase polling!
+      const activeEl = document.activeElement;
+      const isTypingEssay = activeEl && (activeEl.id === 'stuEssayInput' || activeEl.id === 'stuInlineBlankInput');
+      const renderKey = `${qIdx}|${q ? q.qType : ''}|${snap.onlinePhase}|${snap.answeringTeam || ''}|${snap.questionResolved}|${myTurn}|${myVoteIdx}|${myVoteText}|${(snap.wrongOptions || []).join(',')}`;
+      if (isTypingEssay && lastStuRenderKey === renderKey) {
+        return;
+      }
+      lastStuRenderKey = renderKey;
+
+      // Render prompt (with interactive blank highlight for MCQ or inline blank input for Essay)
+      const hasBlank = Boolean(q && /_{2,}|\.{3,}|…/.test(q.prompt || ''));
+      if (q && q.qType === 'essay' && myTurn && hasBlank) {
+        const currentVal = stuEssayDraft || myVoteText;
+        const parts = q.prompt.split(/_{2,}|\.{3,}|…/);
+        promptEl.innerHTML = `${escapeHtml(parts[0])}<input id="stuInlineBlankInput" type="text" autocomplete="off" value="${escapeHtml(currentVal)}" placeholder="điền từ..." class="inline-block w-36 sm:w-44 mx-1 px-2.5 py-0.5 rounded-lg bg-slate-950 border-2 border-amber-400 text-amber-300 text-base sm:text-lg font-black text-center focus:outline-none focus:border-emerald-400 align-baseline" />${escapeHtml(parts.slice(1).join('___'))}`;
+      } else if (q && q.qType !== 'essay' && hasBlank && myVoteIdx >= 0 && q.options && q.options[myVoteIdx]) {
+        const parts = q.prompt.split(/_{2,}|\.{3,}|…/);
+        promptEl.innerHTML = `${escapeHtml(parts[0])}<span class="inline-block px-2 py-0.5 mx-1 rounded-lg bg-amber-400/25 border border-amber-300 text-amber-200 font-black">${escapeHtml(q.options[myVoteIdx])}</span>${escapeHtml(parts.slice(1).join('___'))}`;
+      } else {
+        promptEl.textContent = q ? q.prompt : 'Đang chờ câu hỏi...';
+      }
+
       grid.innerHTML = '';
 
-      if (q && q.qType === 'essay') {
+      // If opponent team is currently answering, show clear lock panel ("Đội Đỏ đang trả lời" / "Đội Xanh đang trả lời")
+      if (otherTeamAnswering) {
+        const lockCard = document.createElement('div');
+        lockCard.className = `rounded-2xl p-5 text-center border-2 space-y-2 ${
+          snap.answeringTeam === 'red'
+            ? 'bg-rose-950/50 border-rose-500/50 text-rose-100'
+            : 'bg-sky-950/50 border-sky-500/50 text-sky-100'
+        }`;
+        lockCard.innerHTML = `
+          <div class="text-3xl">🔒</div>
+          <div class="text-base sm:text-lg font-black">${otherTeamIcon} ${escapeHtml(otherTeamLabel)} đang trả lời</div>
+          <div class="text-xs text-slate-300">Nếu ${escapeHtml(otherTeamLabel)} trả lời sai, đội bạn sẽ giành quyền trả lời!</div>
+        `;
+        grid.appendChild(lockCard);
+      } else if (q && q.qType === 'essay') {
         const wrap = document.createElement('div');
         wrap.className = 'space-y-2.5';
+        const inlineInp = document.getElementById('stuInlineBlankInput');
         const inp = document.createElement('input');
+        inp.id = 'stuEssayInput';
         inp.type = 'text';
-        inp.value = myVoteText;
+        inp.autocomplete = 'off';
+        inp.value = stuEssayDraft || myVoteText;
         inp.disabled = !myTurn;
-        inp.placeholder = myTurn ? 'Gõ đáp án của em...' : 'Chưa tới lượt đội em...';
+        inp.placeholder = myTurn ? 'Điền câu trả lời của em...' : 'Chờ tới lượt đội em...';
         inp.className = 'w-full px-4 py-3 rounded-2xl bg-slate-950 border border-slate-600 focus:border-amber-400 text-base font-bold text-white focus:outline-none disabled:opacity-50';
+        inp.addEventListener('input', () => {
+          stuEssayDraft = inp.value;
+          if (inlineInp && inlineInp.value !== inp.value) inlineInp.value = inp.value;
+        });
+        if (inlineInp) {
+          inlineInp.addEventListener('input', () => {
+            stuEssayDraft = inlineInp.value;
+            if (inp.value !== inlineInp.value) inp.value = inlineInp.value;
+          });
+        }
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.disabled = !myTurn;
         btn.className = 'w-full py-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-sky-600 hover:from-emerald-500 hover:to-sky-500 disabled:opacity-45 text-white font-black text-sm shadow-lg transition';
         btn.textContent = myVoteText ? '✅ Cập nhật đáp án' : '📤 Gửi đáp án';
         const sendEssay = () => {
-          const val = inp.value.trim();
+          const val = (inlineInp ? inlineInp.value : inp.value).trim() || inp.value.trim();
           if (!val) {
-            showToast('Hãy nhập đáp án trước khi gửi!', 'warn');
+            showToast('Hãy điền đáp án trước khi gửi!', 'warn');
             return;
           }
-          const pObj = { name: state.myOnlineName, team: state.myOnlineTeam, lastQ: snap.currentQIdx, lastOpt: -1, lastText: val };
+          stuEssayDraft = val;
+          const pObj = { name: state.myOnlineName, team: state.myOnlineTeam, lastQ: qIdx, lastOpt: -1, lastText: val };
           state.onlinePlayers[state.myOnlineId] = pObj;
           SFX.click();
           if (state.onlineChannel) {
-            state.onlineChannel.postMessage({ type: 'student_vote', playerId: state.myOnlineId, name: state.myOnlineName, team: state.myOnlineTeam, qIdx: snap.currentQIdx, optIdx: -1, text: val });
+            state.onlineChannel.postMessage({ type: 'student_vote', playerId: state.myOnlineId, name: state.myOnlineName, team: state.myOnlineTeam, qIdx, optIdx: -1, text: val });
           }
           pushStudentActionToCloud(pObj);
+          lastStuRenderKey = '';
           renderStudentOnlineOverlay();
           showToast('✅ Đã gửi đáp án!', 'success');
         };
         btn.addEventListener('click', sendEssay);
         inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sendEssay(); } });
+        if (inlineInp) inlineInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sendEssay(); } });
         wrap.appendChild(inp);
         wrap.appendChild(btn);
         if (snap.questionResolved && q.answerText) {
@@ -3845,13 +3947,14 @@
           btn.className = cls;
           btn.innerHTML = `<span class="w-9 h-9 rounded-xl ${isPicked ? 'bg-amber-400 text-slate-950' : 'bg-slate-900 text-sky-300'} font-black flex items-center justify-center shrink-0">${letters[idx]}</span><span class="flex-1">${escapeHtml(opt)}</span>${isPicked ? '<span class="text-xs font-black text-amber-300">✓</span>' : ''}`;
           btn.addEventListener('click', () => {
-            const pObj = { name: state.myOnlineName, team: state.myOnlineTeam, lastQ: snap.currentQIdx, lastOpt: idx, lastText: '' };
+            const pObj = { name: state.myOnlineName, team: state.myOnlineTeam, lastQ: qIdx, lastOpt: idx, lastText: '' };
             state.onlinePlayers[state.myOnlineId] = pObj;
             SFX.click();
             if (state.onlineChannel) {
-              state.onlineChannel.postMessage({ type: 'student_vote', playerId: state.myOnlineId, name: state.myOnlineName, team: state.myOnlineTeam, qIdx: snap.currentQIdx, optIdx: idx, text: '' });
+              state.onlineChannel.postMessage({ type: 'student_vote', playerId: state.myOnlineId, name: state.myOnlineName, team: state.myOnlineTeam, qIdx, optIdx: idx, text: '' });
             }
             pushStudentActionToCloud(pObj);
+            lastStuRenderKey = '';
             renderStudentOnlineOverlay();
             showToast(`✅ Đã gửi ${letters[idx]}!`, 'success');
           });
@@ -3931,8 +4034,11 @@
     }
 
     function openStudentOnlineOverlay() {
+      if (!latestHostSnap) latestHostSnap = buildOnlineSnapshot();
+      else if (!state.isStudentView) latestHostSnap = buildOnlineSnapshot();
       state.isStudentView = true;
       state.onlineEnabled = true;
+      lastStuRenderKey = '';
       setupOnlineChannel();
       startOnlinePolling();
       closeOnlineModal();
